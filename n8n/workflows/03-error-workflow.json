@@ -1,0 +1,35 @@
+{
+  "name": "LendLoop — Error handler",
+  "id": "lendloop-error-handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "error-trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [300, 300]
+    },
+    {
+      "parameters": {
+        "functionCode": "const err = $json;\nconst summary = {\n  workflow: err.workflow?.name || err.workflow?.id || 'unknown',\n  executionId: err.execution?.id,\n  node: err.execution?.lastNodeExecuted,\n  message: err.execution?.error?.message || err.message || 'Unknown error',\n  at: new Date().toISOString(),\n};\nconsole.error('[LendLoop n8n error]', JSON.stringify(summary, null, 2));\nreturn [{ json: summary }];"
+      },
+      "id": "log-error",
+      "name": "Log error visibly",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [540, 300],
+      "notes": "Failed runs appear in n8n Executions. Extend with Slack/email alert in production."
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [[{ "node": "Log error visibly", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [{ "name": "lendloop" }]
+}

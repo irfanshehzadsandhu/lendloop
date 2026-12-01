@@ -1,0 +1,147 @@
+{
+  "name": "LendLoop — Overdue reminders",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "cronExpression", "expression": "0 9 * * *" }]
+        }
+      },
+      "id": "schedule",
+      "name": "Daily 09:00 UTC",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 320]
+    },
+    {
+      "parameters": {
+        "url": "={{$env.LENDLOOP_CONVEX_SITE_URL}}/overdue-loans",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.LENDLOOP_SERVICE_SECRET}}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "fetch-overdue",
+      "name": "Fetch overdue loans",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [460, 320]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "loans",
+        "options": {}
+      },
+      "id": "split-loans",
+      "name": "Split loans",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [700, 320]
+    },
+    {
+      "parameters": {
+        "functionCode": "const loan = $json;\nconst day = new Date().toISOString().slice(0, 10);\nconst idempotencyKey = `overdue_reminder:${loan.loanId}:${day}`;\nreturn [{\n  json: {\n    loanId: loan.loanId,\n    toolName: loan.toolName,\n    borrowerEmail: loan.borrowerEmail,\n    borrowerName: loan.borrowerName,\n    endDate: loan.endDate,\n    idempotencyKey,\n    message: `Reminder: ${loan.toolName} was due ${loan.endDate}. Please return it.`,\n  },\n}];"
+      },
+      "id": "build-reminder",
+      "name": "Build reminder",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [920, 320]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.LENDLOOP_CONVEX_SITE_URL}}/mock-notify",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.LENDLOOP_SERVICE_SECRET}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"loanId\": \"{{$json.loanId}}\",\n  \"event\": \"overdue_reminder\",\n  \"recipientEmail\": \"{{$json.borrowerEmail}}\",\n  \"message\": \"{{$json.message}}\"\n}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 500
+            }
+          }
+        }
+      },
+      "id": "send-reminder",
+      "name": "Send reminder (mock)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1140, 320],
+      "notes": "Replace with Email/Slack. Retries: enable workflow retry in settings."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.LENDLOOP_CONVEX_SITE_URL}}/reminder-ack",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.LENDLOOP_SERVICE_SECRET}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"loanId\": \"{{$json.loanId}}\",\n  \"idempotencyKey\": \"{{$('Build reminder').item.json.idempotencyKey}}\",\n  \"payloadSummary\": \"Reminder sent to {{$('Build reminder').item.json.borrowerEmail}}\",\n  \"status\": \"sent\"\n}",
+        "options": {}
+      },
+      "id": "ack-reminder",
+      "name": "Ack reminder (idempotent)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1380, 320]
+    }
+  ],
+  "connections": {
+    "Daily 09:00 UTC": {
+      "main": [[{ "node": "Fetch overdue loans", "type": "main", "index": 0 }]]
+    },
+    "Fetch overdue loans": {
+      "main": [[{ "node": "Split loans", "type": "main", "index": 0 }]]
+    },
+    "Split loans": {
+      "main": [[{ "node": "Build reminder", "type": "main", "index": 0 }]]
+    },
+    "Build reminder": {
+      "main": [[{ "node": "Send reminder (mock)", "type": "main", "index": 0 }]]
+    },
+    "Send reminder (mock)": {
+      "main": [[{ "node": "Ack reminder (idempotent)", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "errorWorkflow": "lendloop-error-handler",
+    "saveManualExecutions": true
+  },
+  "staticData": null,
+  "tags": [{ "name": "lendloop" }]
+}

@@ -1,36 +1,145 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# LendLoop
 
-## Getting Started
+Neighborhood tool-lending board: neighbors list tools, request to borrow them, and get automated notifications and overdue reminders via n8n.
 
-First, run the development server:
+**Stack:** Next.js (App Router) · Clerk · Convex · n8n · TypeScript
+
+## Features
+
+- Public landing with available tools (name + category only)
+- Authenticated browse, list/edit/delete own tools, borrow requests, approve/decline, mark returned
+- Roles: `user` and `admin` (RBAC enforced in Convex, not only UI)
+- Admin: remove any listing, view all loans, mark Trusted Lender
+- n8n workflows: request notifications (HMAC-signed webhooks) + daily overdue reminders with idempotent write-back
+- Automation activity shown on each loan
+
+## Local setup
+
+### 1. App dependencies
+
+```bash
+npm install
+cp .env.example .env.local
+```
+
+### 2. Clerk
+
+1. Create an application at [clerk.com](https://clerk.com).
+2. Copy publishable + secret keys into `.env.local`.
+3. In Clerk → JWT Templates, create a template named **`convex`** (Clerk’s Convex template).
+4. Note your Frontend API URL (issuer), e.g. `https://xxx.clerk.accounts.dev`.
+
+### 3. Convex
+
+```bash
+npx convex dev
+```
+
+This creates a deployment, writes `NEXT_PUBLIC_CONVEX_URL`, and regenerates `convex/_generated`.
+
+In the **Convex dashboard → Settings → Environment Variables**, set:
+
+| Variable | Purpose |
+|----------|---------|
+| `CLERK_JWT_ISSUER_DOMAIN` | Clerk issuer URL |
+| `ADMIN_EMAILS` | Comma-separated emails promoted to `admin` on `ensureUser` |
+| `N8N_WEBHOOK_URL` | e.g. `http://host.docker.internal:5678/webhook/lendloop-request` |
+| `N8N_WEBHOOK_SECRET` | Shared HMAC secret (same as local `.env`) |
+| `N8N_SERVICE_SECRET` | Bearer token for n8n → Convex HTTP routes |
+
+Also set `CONVEX_SITE_URL` in `.env.local` / docker-compose (from Convex dashboard → Settings → URL ending in `.convex.site`).
+
+### 4. Run the Next.js app
 
 ```bash
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open [http://localhost:3000](http://localhost:3000).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+### 5. n8n (Docker)
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```bash
+cd n8n
+cp ../.env.example ../.env.local   # if not already
+export $(grep -v '^#' ../.env.local | xargs)  # or use a .env next to compose
+docker compose up -d
+```
 
-## Learn More
+Open [http://localhost:5678](http://localhost:5678) (basic auth: `admin` / `N8N_BASIC_AUTH_PASSWORD`).
 
-To learn more about Next.js, take a look at the following resources:
+Import workflows from `n8n/workflows/` (error handler first, then request + overdue). Point workflow settings **Error Workflow** at `LendLoop — Error handler`.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Activate workflows. Copy the production webhook URL into Convex `N8N_WEBHOOK_URL`.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+> On macOS/Windows Docker, Convex Cloud reaches n8n via a tunnel (ngrok, Cloudflare Tunnel) or n8n Cloud — `host.docker.internal` only works when Convex can reach your machine. For local demos without a public webhook, omit `N8N_WEBHOOK_URL` and Convex records **mock** automation events instead.
 
-## Deploy on Vercel
+## Architecture
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+```
+Next.js (Clerk session)
+    ↓ ConvexProviderWithClerk
+Convex (schema, RBAC mutations/queries, HTTP actions)
+    ↓ HMAC-signed POST on loan create/status change
+n8n Webhook → verify HMAC → mock notify → respond
+n8n Cron (daily) → GET /overdue-loans → notify → POST /reminder-ack (idempotent)
+```
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+### Data model
+
+- **users** — clerkId, email, role (`user`|`admin`), trustedLender
+- **tools** — owner, name, category, condition, description, status
+- **loans** — tool, lender, borrower, date range, status
+- **automationEvents** — loan-scoped log with `idempotencyKey`
+
+### Security & data minimization
+
+- Public query returns **name + category only** (no owner PII).
+- Webhook payloads include only: event, loanId, toolName, status, recipientEmail, dates.
+- HMAC-SHA256 (`X-LendLoop-Signature`) on Convex → n8n; Bearer / HMAC on n8n → Convex.
+- Secrets live in env vars and n8n credentials — **not** in exported workflow JSON.
+- Reminder acks use `overdue_reminder:{loanId}:{YYYY-MM-DD}` so retries do not duplicate events.
+- RBAC: `requireUser` / `requireAdmin` / ownership checks inside Convex mutations.
+
+### Roles
+
+| Action | user | admin |
+|--------|------|-------|
+| CRUD own listings | ✓ | ✓ |
+| Request / act on own loans | ✓ | ✓ |
+| Remove any listing | | ✓ |
+| View all loans | | ✓ |
+| Mark Trusted Lender | | ✓ |
+
+## Production hardening (what I would change)
+
+- Clerk + Convex production deployments; rotate webhook/service secrets regularly.
+- Replace mock notify with SES/Postmark or Slack; keep payload minimal.
+- Rate-limit HTTP actions; add structured audit logs (who approved what, when).
+- CSP and security headers on Next.js; short-lived sessions.
+- Private networking or mTLS between Convex and n8n; no public n8n UI.
+- Backups / PITR for Convex; retention policy on `automationEvents`.
+- For healthcare-adjacent products: encryption at rest, access audit trails, BAAs with vendors, explicit retention/deletion — not claimed here for this demo.
+
+## Tests
+
+```bash
+npm run test:once      # CI-friendly single run
+npm test               # watch mode
+```
+
+Coverage includes HMAC verify/sign, admin allowlist helper, UI labels, and Convex RBAC / loan flows via `convex-test` (no live Clerk/Convex required).
+
+## Scripts
+
+| Command | Description |
+|---------|-------------|
+| `npm run dev` | Next.js dev server |
+| `npx convex dev` | Convex sync + codegen |
+| `npm run build` | Production build |
+| `npm run test:once` | Run unit + Convex tests |
+| `docker compose -f n8n/docker-compose.yml up -d` | Start n8n |
+
+## License
+
+MIT — assessment take-home; not affiliated with Fluence.

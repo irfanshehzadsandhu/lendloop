@@ -1,0 +1,90 @@
+{
+  "name": "LendLoop — Request notification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-request",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [260, 300],
+      "webhookId": "lendloop-request"
+    },
+    {
+      "parameters": {
+        "functionCode": "const crypto = require('crypto');\nconst secret = $env.LENDLOOP_WEBHOOK_SECRET;\nif (!secret) {\n  throw new Error('LENDLOOP_WEBHOOK_SECRET is not set');\n}\nconst signature = $json.headers['x-lendloop-signature'] || $json.headers['X-LendLoop-Signature'];\nconst body = typeof $json.body === 'string' ? $json.body : JSON.stringify($json.body);\nconst expected = crypto.createHmac('sha256', secret).update(body, 'utf8').digest('hex');\nif (!signature || signature !== expected) {\n  throw new Error('Invalid HMAC signature');\n}\nconst payload = typeof $json.body === 'object' ? $json.body : JSON.parse(body);\nreturn [{ json: { ...payload, verified: true } }];"
+      },
+      "id": "verify-hmac",
+      "name": "Verify HMAC",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [500, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.LENDLOOP_CONVEX_SITE_URL}}/mock-notify",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.LENDLOOP_SERVICE_SECRET}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"loanId\": \"{{$json.loanId}}\",\n  \"event\": \"{{$json.event}}\",\n  \"recipientEmail\": \"{{$json.recipientEmail}}\",\n  \"message\": \"Request {{$json.event}} for {{$json.toolName}} ({{$json.status}}) → {{$json.recipientEmail}}\"\n}",
+        "options": {}
+      },
+      "id": "mock-notify",
+      "name": "Mock notify (Convex)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [740, 300],
+      "notes": "Swap this node for Email/Slack/Discord. Secrets stay in n8n credentials / env — never in this JSON."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"ok\": true, \"loanId\": \"{{$json.loanId || $('Verify HMAC').item.json.loanId}}\" }",
+        "options": {}
+      },
+      "id": "respond",
+      "name": "Respond OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [980, 300]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [[{ "node": "Verify HMAC", "type": "main", "index": 0 }]]
+    },
+    "Verify HMAC": {
+      "main": [[{ "node": "Mock notify (Convex)", "type": "main", "index": 0 }]]
+    },
+    "Mock notify (Convex)": {
+      "main": [[{ "node": "Respond OK", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "lendloop-error-handler"
+  },
+  "staticData": null,
+  "tags": [{ "name": "lendloop" }],
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
